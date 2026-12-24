@@ -126,16 +126,30 @@ class OllamaClient:
         self.model = model
         self.timeout = timeout
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
-        payload = {"model": self.model, "messages": messages, "stream": False,
-                   "options": {"temperature": 0.0, "num_predict": 2048}}
-        if tools:
-            payload["tools"] = tools
+    def _post_chat(self, payload: dict) -> dict:
         req = urllib.request.Request(self.endpoint + "/api/chat", data=json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return json.loads(r.read().decode())
+
+    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        payload = {"model": self.model, "messages": messages, "stream": False, "think": False,
+                   "options": {"temperature": 0.2, "num_predict": 2048}}
+        if tools:
+            payload["tools"] = tools
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                data = json.loads(r.read().decode())
+            data = self._post_chat(payload)
+        except urllib.error.HTTPError as e:
+            if e.code == 400:
+                payload.pop("think", None)
+                try:
+                    data = self._post_chat(payload)
+                except urllib.error.URLError as e2:
+                    raise DependencyError(f"could not reach Ollama at {self.endpoint}: {e2}",
+                                          hint="start Ollama and create the model with 'kryptos export-ollama --create'") from e2
+            else:
+                raise DependencyError(f"Ollama returned HTTP {e.code} at {self.endpoint}: {e}",
+                                      hint="check Ollama logs and model tag") from e
         except urllib.error.URLError as e:
             raise DependencyError(f"could not reach Ollama at {self.endpoint}: {e}",
                                   hint="start Ollama and create the model with 'kryptos export-ollama --create'") from e
@@ -146,7 +160,7 @@ def check_coherence(client) -> dict:
     cases = []
     for prompt, ok in COHERENCE_PROMPTS:
         msg = client.chat([{"role": "user", "content": prompt}])
-        text = msg.get("content") or ""
+        text = re.sub(r"<think>.*?</think>", "", msg.get("content") or "", flags=re.DOTALL).strip()
         passed = bool(text.strip()) and ok(text) and not repetition_collapse(text)
         cases.append({"prompt": prompt, "passed": passed, "response_excerpt": text[:200]})
     n = sum(c["passed"] for c in cases)
@@ -205,7 +219,7 @@ def check_tool_calling(client, min_pass_rate: float) -> dict:
     calls = parse_tool_calls(m)
     ok = any(c["name"] == "read_file" and c["valid_json"]
              and "notes.txt" in str(c["arguments"].get("path", "")) for c in calls)
-    cases.append({"case": "hermes_text_protocol", "passed": ok, "tool_calls": calls})
+    cases.append({"case": "hermes_text_protocol", "passed": ok, "tool_calls": calls, "response_excerpt": ((m.get("content") or "")[:200])})
 
     # 4. tool-result follow-up
     call_msg = {"role": "assistant", "content": "", "tool_calls": [
