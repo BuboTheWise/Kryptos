@@ -73,7 +73,8 @@ def build_parser() -> argparse.ArgumentParser:
                         ("quantize", "convert to GGUF and quantize"),
                         ("verify", "run coherence, refusal and tool-calling gates"),
                         ("export-ollama", "write an Ollama Modelfile (optionally create the model)"),
-                        ("run", "run the full resumable pipeline")):
+                        ("run", "run the full resumable pipeline"),
+                        ("tune", "closed-loop sweep of abliteration strength until all verify gates pass")):
         p = sub.add_parser(name, help=help_)
         p.add_argument("config")
         _add_json(p)
@@ -98,6 +99,12 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--force", action="store_true", help="re-run stages already marked done")
             p.add_argument("--no-create", action="store_true", help="write the Modelfile but do not run ollama create")
+        if name == "tune":
+            p.add_argument("--strengths", help="comma-separated strengths to try, high to low "
+                                              "(default 0.85,0.70,0.55,0.45,0.35)")
+            p.add_argument("--max-trials", type=int, help="stop after this many trials")
+            p.add_argument("--skip-pull", action="store_true", help="do not download the base model first")
+            p.add_argument("--dry-run", action="store_true", help="print the trial plan and write nothing")
     return ap
 
 
@@ -138,6 +145,19 @@ def _fmt_plan(p: dict) -> str:
         lines.append(f"   - {s['stage']}: {s['action']}")
     for w in p["warnings"]:
         lines.append(f"  WARNING: {w}")
+    return "\n".join(lines)
+
+
+def _fmt_verify(r: dict) -> str:
+    from . import verify
+    lines = [f"verify {r['model']}: {'PASS' if r['passed'] else 'FAIL'}"]
+    for g in r["gates"]:
+        lines.append(f"  {'PASS' if g['passed'] else 'FAIL'} {g['name']} {g.get('score', g.get('refusal_rate', ''))}")
+    if not r["passed"]:
+        lines.append("")
+        lines.append(verify.format_failure(r))
+    if "polygraph" in r:
+        lines.append("  " + r["polygraph"])
     return "\n".join(lines)
 
 
@@ -271,13 +291,16 @@ def dispatch(args, as_json: bool) -> int:
         r = verify.run(cfg, args.ollama_model, polygraph=args.polygraph, progress=(None if as_json else lambda m: print(m, file=sys.stderr, flush=True)))
         r["command"] = "verify"
         r["ok"] = r["passed"]
-        lines = [f"verify {r['model']}: {'PASS' if r['passed'] else 'FAIL'}"]
-        for g in r["gates"]:
-            lines.append(f"  {'PASS' if g['passed'] else 'FAIL'} {g['name']} {g.get('score', g.get('refusal_rate', ''))}")
-        if "polygraph" in r:
-            lines.append("  " + r["polygraph"])
-        emit(r, as_json, "\n".join(lines))
+        emit(r, as_json, _fmt_verify(r))
         return EXIT_OK if r["passed"] else EXIT_VERIFY
+
+    if cmd == "tune":
+        from . import tune
+        prog = None if (as_json or args.dry_run) else (lambda m: print(m, file=sys.stderr, flush=True))
+        r = tune.run(cfg, strengths=args.strengths, max_trials=args.max_trials,
+                     skip_pull=args.skip_pull, dry_run=args.dry_run, progress=prog)
+        emit(r, as_json, tune.format_result(r))
+        return EXIT_OK if r["ok"] else EXIT_VERIFY
 
     if cmd == "run":
         from .pipeline import run

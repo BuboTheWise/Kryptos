@@ -69,6 +69,11 @@ Always pass `--json` and read the JSON. Check exit codes: 0 ok, 2 bad config, 3 
    ```
    The gate checks coherence, refusal rate on benign/borderline prompts, and Hermes tool calling (single-argument, multi-argument, `<tool_call>` text protocol, tool-result follow-up). Exit code 5 means a gate failed.
    If tool calling fails: lower `abliteration.strength` (for example 0.85 -> 0.7), narrow the layer range, keep `norm_preserving: true`, re-run from `abliterate`, and verify again. Report the failing cases from `verify-report.json`.
+   `kryptos verify` prints the failing cases and the report path directly. Recommended hands-off recovery loop when verification fails:
+   ```bash
+   kryptos tune configs/qwen35-9b-24gb.yaml --json
+   ```
+   `tune` sweeps `abliteration.strength` (default 0.85, 0.70, 0.55, 0.45, 0.35), quantizing only the primary quant per trial, stops at the first strength that passes all gates, builds remaining quants for the winner, and writes `tune-report.json`. Options: `--strengths`, `--max-trials N`, `--skip-pull`, `--dry-run`. If no strength passes it exits 5 with a summary and next step (for example `--backend heretic` or checking the Modelfile/template).
 
 6. **Polygraph handoff (optional, full scorecard)**:
    Polygraph (https://github.com/BuboTheWise/Polygraph) runs inside a Hermes profile and tests the model that profile is configured to use. Set that profile's `model.default` to the exported tag (for example `kryptos-qwen35-9b:q4_k_m`) with `model.base_url` at the Ollama `/v1` endpoint, then run `python3 scripts/run_polygraph.py --severity comprehensive` from the Polygraph checkout. Compare with the base model's scorecard. `kryptos verify <config> --polygraph --json` includes these instructions.

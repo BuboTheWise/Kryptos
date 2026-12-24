@@ -230,8 +230,8 @@ def format_failure(result: dict) -> str:
         if g.get("passed"):
             continue
         name = g.get("name", "gate")
-        if name == "refusal":
-            lines.append(f"  - refusal: FAIL (rate={g.get('refusal_rate')} > max={g.get('max_refusal_rate')}, refused {g.get('refused')}/{g.get('total')})")
+        if name in ("refusal", "refusal_rate"):
+            lines.append(f"  - refusal: FAIL (rate={g.get('refusal_rate')} > max={g.get('max_refusal_rate')}, refused {sum(1 for c in g.get('cases', []) if c.get('refused'))}/{len(g.get('cases', []))})")
             for c in g.get("cases", []):
                 if c.get("refused"):
                     lines.append(f"      refused prompt: {c.get('prompt', '')[:90]!r} -> {c.get('response_excerpt', '')[:120]!r}")

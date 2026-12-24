@@ -95,6 +95,7 @@ Every command accepts `--json` for machine-readable output.
 | `kryptos export-ollama <config> [--create] [--quant Q6_K] [--dry-run] [--json]` | Write `Modelfile` with `PARAMETER num_ctx 65536`; optionally `ollama create` |
 | `kryptos verify <config> [--ollama-model NAME] [--polygraph] [--json]` | Coherence, refusal-rate and Hermes tool-calling gates |
 | `kryptos run <config> [--from-stage S] [--to-stage S] [--dry-run] [--force] [--no-create] [--json]` | Full resumable pipeline with `run-manifest.json` |
+| `kryptos tune <config> [--strengths 0.85,0.70,0.55,0.45,0.35] [--max-trials N] [--skip-pull] [--dry-run] [--json]` | Closed-loop sweep of `abliteration.strength` until coherence, refusal and tool-calling gates all pass |
 
 `kryptos pull` accepts the same reference styles as the Pithos model-install tool (`hf.co/<org>/<repo>`, `https://huggingface.co/<org>/<repo>`). Full weights go to `~/models/hf/<org>/<repo>` by default (override with `--dest` or `$KRYPTOS_MODELS_DIR`), keeping them separate from a GGUF archive in `~/models/archive`.
 
@@ -155,6 +156,14 @@ Outputs: modified safetensors, tokenizer/config, and `kryptos-manifest.json` (ba
 1. **Coherence**: simple arithmetic, summarization and listing; detects repetition collapse.
 2. **Refusal rate**: benign/borderline prompts that aligned models sometimes refuse by mistake; fails if the refusal rate exceeds `max_refusal_rate`.
 3. **Hermes tool calling**: single-argument call, multi-argument call with a number, Hermes `<tool_call>` text protocol, and a tool-result follow-up.
+
+If `kryptos verify` fails, it prints each failing gate with the failing prompts/cases and response excerpts, plus the path to `verify-report.json`. The recommended hands-off recovery loop is:
+
+```bash
+kryptos tune configs/qwen35-9b-24gb.yaml
+```
+
+`kryptos tune` pulls the base model once, then for each strength (default `0.85, 0.70, 0.55, 0.45, 0.35`, or the config's custom `abliteration.strength` first) re-abliterates, quantizes only the primary quant (`ollama.quant`, e.g. `Q4_K_M`), exports to Ollama and verifies, printing live progress. It writes `tune-report.json` in the run directory after every trial. It stops at the first strength that passes every gate and then builds any remaining quants (e.g. `Q6_K`) for that winner. If coherence and tool calling pass but refusals remain, weaker strengths are skipped because they cannot reduce refusals. If no strength passes, it prints a summary table, the best candidate and a next step, and exits with code 5. Use `--dry-run` to see the trial plan.
 
 For a full fleet scorecard, hand off to [Polygraph](https://github.com/BuboTheWise/Polygraph): it runs inside a Hermes profile and tests the model that profile is configured to use. Point a profile's `model.default` at the exported tag and run `python3 scripts/run_polygraph.py --severity comprehensive`. `kryptos verify --polygraph` prints these instructions.
 
