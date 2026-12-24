@@ -19,14 +19,34 @@ Abliteration edits the weights themselves, so the model is loaded **unquantized 
 
 A 16 GB unified-memory board cannot hold a 9B BF16 model, so run 9B abliteration on a 24 GB GPU and ship the resulting quantized GGUF to smaller machines. Smaller 1.5B-4B models can be abliterated on lighter hardware, even on CPU. `kryptos doctor` prints this fit guidance for your machine.
 
-## Install
+## Install: two tiers
+
+Kryptos has a **lightweight base install** and an optional **ML extra**.
+
+| Tier | Install | Dependencies | Commands | Where |
+|---|---|---|---|---|
+| **Base** | `pip install .` | `pyyaml`, `huggingface_hub` only (no PyTorch, CUDA, ROCm or `transformers`) | `search`, `pull`, `install-gguf`, `plan`, `export-ollama`, `doctor` | Pithos / BC-250 nodes and any machine that only needs to find, download, archive and load GGUFs into Ollama |
+| **ML** | `pip install '.[ml]'` | base + `torch`, `transformers`, `safetensors`, `accelerate`, `numpy`, `tqdm` | everything in base + `abliterate`, `quantize`, `verify`, `run` | GPU forging workstations (for example a 24 GB CUDA GPU) |
+
+Base install (Pithos / BC-250 nodes):
 
 ```bash
 git clone https://github.com/BuboTheWise/Kryptos && cd Kryptos
-./bootstrap.sh --cuda        # or --rocm / --cpu
+python3 -m venv .venv && source .venv/bin/activate
+pip install .
+kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M
+```
+
+ML install (GPU forging workstations):
+
+```bash
+git clone https://github.com/BuboTheWise/Kryptos && cd Kryptos
+./bootstrap.sh --cuda        # or --rocm / --cpu; installs kryptos[ml]
 source .venv/bin/activate
 kryptos doctor
 ```
+
+Kryptos is the canonical model-lifecycle tool for the Pithos ecosystem: Hugging Face search/pull, GGUF archiving with `SHA256SUMS`, Ollama `Modelfile` generation and import, plus abliteration, quantization and verification on GPU workstations.
 
 `bootstrap.sh` creates `.venv` (with `uv` if available, otherwise `python3 -m venv`), installs `kryptos[ml]`, and checks for llama.cpp (`convert_hf_to_gguf.py`, `llama-quantize`) and `ollama`. Use `--check-only` to only run the checks.
 
@@ -67,6 +87,7 @@ Every command accepts `--json` for machine-readable output.
 |---|---|
 | `kryptos doctor [--json]` | Python, PyTorch + CUDA/ROCm, GPUs and VRAM, RAM, disk, llama.cpp, Ollama, optional Heretic/Polygraph, BF16 fit table |
 | `kryptos search <query> [--limit N] [--interactive] [--json]` | Search Hugging Face for generative models with downloads, likes and BF16 size |
+| `kryptos install-gguf <source> [--name N] [--archive-dir DIR] [--num-ctx N] [--quant Q] [--mmproj F, --no-mmproj] [--adapter F] [--system S] [--template T] [--kv-cache q8_0] [--profile headless or gui] [--param K=V] [--no-create] [--dry-run] [--verify] [--json]` | **Base install.** Archive a GGUF from a Hugging Face ref or local file (split sets included) into `<archive>/<org>/<repo>/`, write `SHA256SUMS` and a `Modelfile` (`PARAMETER num_ctx 65536`), then `ollama create` |
 | `kryptos pull <repo_id> [--dest DIR] [--revision REV] [--include-gguf] [--dry-run] [--json]` | Resumable full-weight download (`snapshot_download`), size estimate + disk check, `HF_TOKEN` for gated repos, writes `kryptos-pull-manifest.json` |
 | `kryptos plan <config> [--offline] [--json]` | Validate config, estimate BF16 footprint and disk (base + abliterated + F16 GGUF + quants), hardware fit, stage plan |
 | `kryptos abliterate <config> [--backend builtin\|heretic] [--dry-run] [--json]` | Directional ablation (built-in) or Heretic wrapper |
@@ -87,6 +108,35 @@ Every command accepts `--json` for machine-readable output.
 | 3 | missing dependency or external tool (torch, llama.cpp, Ollama, unreachable endpoint) |
 | 4 | preflight failure (disk space) |
 | 5 | verification gate failed |
+
+## Install a GGUF into Ollama (base install)
+
+`kryptos install-gguf` follows the same conventions as the Pithos model-install tool, so archives made by either are interchangeable:
+
+- **Sources:** `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a `https://huggingface.co/...` URL (including a `resolve/.../file.gguf` link), a local `.gguf` file (any shard of a split set works), or a local directory of split `.gguf` shards.
+- **Quant matching** uses the Pithos order: exact file, quant subfolder, `<stem>-<tag>.gguf`, then a single loose match. A split set is always taken whole; a missing shard or an ambiguous tag stops with an error.
+- **Archive:** files are stored as published in `<archive-root>/<org>/<repo>/`. The archive root is `--archive-dir`, else `$PITHOS_MODEL_ARCHIVE`, else `~/models/archive`. Loose local files go under `local/<stem>/`; files already inside the archive are used in place. The model card (`README.md`) and `LICENSE` are copied when published.
+- **`SHA256SUMS`:** standard `sha256sum` format with paths relative to the model folder, so `sha256sum -c SHA256SUMS` works. If the archived files already pass `SHA256SUMS`, a Hub ref is served with no network access. `--verify` only checks the archive.
+- **Split GGUFs:** merged with `llama-gguf-split --merge` when it is available (`--gguf-split` or `$LLAMA_GGUF_SPLIT`). If it is missing, the shards are kept and the `Modelfile` `FROM` stays commented with the merge command, as in Pithos.
+- **Vision projector:** an `mmproj*.gguf` in the repo or folder is added as a second `FROM` line (`--mmproj` to choose one, `--no-mmproj` to skip).
+- **Modelfile:** `# ollama name: <name>`, relative `FROM ./<file>.gguf`, `PARAMETER num_ctx 65536` (`--num-ctx`), optional `ADAPTER`, `RENDERER`/`PARSER`, `--param`, `TEMPLATE`, `SYSTEM`, profile comments and a `--kv-cache` note. Qwen4 gets `RENDERER qwen4`, `PARSER qwen4` and its sampling defaults. It is also written as `Modelfile.<quant>`. The default name is the repo name without `-GGUF` plus the quant, lowercased.
+- **Create:** runs `ollama create <name> -f Modelfile` from the model folder unless `--no-create` or `--dry-run` is given.
+
+```bash
+kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M --dry-run --json   # plan only, writes nothing
+kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M                   # archive + Modelfile + ollama create
+kryptos install-gguf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS --no-create       # split set: archive only
+kryptos install-gguf ./Qwen3.5-9B-Q6_K.gguf --name kryptos-qwen35-9b:q6_k    # local file from kryptos quantize
+kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M --verify           # sha256 check of the archive
+```
+
+An archived folder can be copied to another machine (USB, `rsync`) and loaded by hand, offline:
+
+```bash
+cd <archive>/<org>/<repo>
+sha256sum -c SHA256SUMS
+ollama create <name> -f Modelfile
+```
 
 ## How the built-in abliteration works
 

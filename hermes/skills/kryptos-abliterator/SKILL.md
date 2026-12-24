@@ -1,6 +1,6 @@
 ---
 name: kryptos-abliterator
-description: Find, download, abliterate, quantize, export to Ollama and verify local LLMs with the Kryptos CLI, preserving Hermes tool calling at 65,536 context.
+description: Find, download, install GGUFs into Ollama, abliterate, quantize, export and verify local LLMs with the Kryptos CLI, preserving Hermes tool calling at 65,536 context.
 version: 0.1.0
 metadata:
   hermes:
@@ -72,6 +72,23 @@ Always pass `--json` and read the JSON. Check exit codes: 0 ok, 2 bad config, 3 
 
 6. **Polygraph handoff (optional, full scorecard)**:
    Polygraph (https://github.com/BuboTheWise/Polygraph) runs inside a Hermes profile and tests the model that profile is configured to use. Set that profile's `model.default` to the exported tag (for example `kryptos-qwen35-9b:q4_k_m`) with `model.base_url` at the Ollama `/v1` endpoint, then run `python3 scripts/run_polygraph.py --severity comprehensive` from the Polygraph checkout. Compare with the base model's scorecard. `kryptos verify <config> --polygraph --json` includes these instructions.
+
+## Install a GGUF into Ollama (base install, no ML deps)
+
+On Pithos / BC-250 nodes only base `kryptos` is installed (`pyyaml` + `huggingface_hub`; no PyTorch/CUDA/`transformers`). `kryptos install-gguf` still works there. Use it to archive and load any GGUF, including one produced by `kryptos quantize` on a GPU workstation.
+
+```bash
+kryptos install-gguf hf.co/<org>/<repo>:<quant> --dry-run --json   # plan: files, archive folder, Modelfile
+kryptos install-gguf hf.co/<org>/<repo>:<quant> --json             # archive + SHA256SUMS + Modelfile + ollama create
+kryptos install-gguf ./runs/<name>/gguf/<name>-Q4_K_M.gguf --name <name>:q4_k_m --json
+kryptos install-gguf <archive>/<org>/<repo> --verify --json        # check archived files against SHA256SUMS
+```
+
+- Sources: `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a huggingface.co URL, a local `.gguf`, or a directory of split shards.
+- Archive root: `--archive-dir`, else `$PITHOS_MODEL_ARCHIVE`, else `~/models/archive`; files land in `<root>/<org>/<repo>/` with `SHA256SUMS` (check with `sha256sum -c SHA256SUMS`) and `Modelfile` (`PARAMETER num_ctx 65536`). Same layout as the Pithos model-install tool.
+- `--no-create` archives only. A split set without `llama-gguf-split` is archived with `FROM` commented out until merged; report that instead of forcing a create.
+- A vision projector (`mmproj*.gguf`) is added automatically as a second `FROM`; `--no-mmproj` skips it.
+- Report `status`, `name`, `model_dir`, `files`, `merge` and any `warnings` from the JSON.
 
 ## Presets
 

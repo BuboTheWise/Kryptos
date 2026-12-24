@@ -38,6 +38,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     _add_json(p)
 
+    p = sub.add_parser("install-gguf",
+                       help="archive a GGUF (HF ref or local file) with SHA256SUMS, write a Modelfile, "
+                            "and create the Ollama model (base install, no ML deps)")
+    p.add_argument("source", help="[hf.co/]<org>/<repo>:<quant>, a huggingface.co URL, a local .gguf file, "
+                                 "or a directory of split .gguf shards")
+    p.add_argument("--name", help="Ollama model name (default: repo name without -GGUF plus quant, lowercased)")
+    p.add_argument("--archive-dir", help="archive root (default $PITHOS_MODEL_ARCHIVE or ~/models/archive); "
+                                        "files go to <root>/<org>/<repo>/")
+    p.add_argument("--num-ctx", type=int, default=65536, help="PARAMETER num_ctx (default 65536)")
+    p.add_argument("--quant", help="quant tag when the source is a local directory or a ref without a tag")
+    p.add_argument("--mmproj", help="vision projector GGUF (repo path or local path); default: auto-detect mmproj")
+    p.add_argument("--no-mmproj", action="store_true", help="do not add a vision projector")
+    p.add_argument("--adapter", help="LoRA adapter file for an ADAPTER line")
+    p.add_argument("--system", help="SYSTEM prompt text")
+    p.add_argument("--system-file", help="read the SYSTEM prompt from a file")
+    p.add_argument("--template", help="TEMPLATE text")
+    p.add_argument("--template-file", help="read the TEMPLATE from a file")
+    p.add_argument("--kv-cache", help="record a KV cache type note in the Modelfile, e.g. q8_0")
+    p.add_argument("--profile", choices=["headless", "gui"], help="write the Pithos profile comment lines")
+    p.add_argument("--renderer", help="Modelfile RENDERER line")
+    p.add_argument("--parser", help="Modelfile PARSER line")
+    p.add_argument("--param", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra Modelfile PARAMETER (repeatable)")
+    p.add_argument("--revision", help="Hub revision")
+    p.add_argument("--gguf-split", help="path to llama-gguf-split (or $LLAMA_GGUF_SPLIT)")
+    p.add_argument("--no-create", action="store_true", help="archive and write the Modelfile, do not run ollama create")
+    p.add_argument("--dry-run", action="store_true", help="print the plan and write nothing")
+    p.add_argument("--verify", action="store_true", help="only check the archived files against SHA256SUMS")
+    _add_json(p)
+
     for name, help_ in (("plan", "validate a config and show footprint, fit and stage plan"),
                         ("abliterate", "abliterate the base model"),
                         ("quantize", "convert to GGUF and quantize"),
@@ -173,6 +203,35 @@ def dispatch(args, as_json: bool) -> int:
                 f"  download ~{r.get('download_gb', '?')} GB, free disk {r.get('free_disk_gb', '?')} GB")
         emit(r, as_json, text)
         return EXIT_OK
+
+    if cmd == "install-gguf":
+        from . import install_gguf as ig
+        r = ig.install_gguf(
+            args.source, name=args.name, archive_dir=args.archive_dir, num_ctx=args.num_ctx,
+            quant=args.quant, mmproj=args.mmproj, no_mmproj=args.no_mmproj, adapter=args.adapter,
+            system=args.system, system_file=args.system_file, template=args.template,
+            template_file=args.template_file, kv_cache=args.kv_cache, profile=args.profile,
+            renderer=args.renderer, parser=args.parser, params=args.param, revision=args.revision,
+            gguf_split=args.gguf_split, no_create=args.no_create, dry_run=args.dry_run,
+            verify_only=args.verify)
+        lines = [f"install-gguf: {r['status']} ({r['name']})", f"  archive: {r['model_dir']}"]
+        if r.get("files"):
+            lines.append("  files: " + ", ".join(r["files"]) + (f" + {r['mmproj']}" if r.get("mmproj") else ""))
+        if r.get("merge") and r["merge"] != "not-split":
+            lines.append(f"  merge: {r['merge']}")
+        if "verify" in r:
+            v = r["verify"]
+            lines.append(f"  sha256: {len(v['checked'])} ok, {len(v['failed'])} failed, "
+                         f"{len(v['missing'])} missing, {len(v['unrecorded'])} unrecorded")
+        if r.get("modelfile_text"):
+            lines.append("  Modelfile:")
+            lines += ["    " + ln for ln in r["modelfile_text"].rstrip("\n").splitlines()]
+        if r.get("next"):
+            lines.append(f"  next: {r['next']}")
+        for w in r.get("warnings", []):
+            lines.append(f"  WARNING: {w}")
+        emit(r, as_json, "\n".join(lines))
+        return EXIT_OK if r.get("ok") else 1
 
     from .config import load_config
     cfg = load_config(args.config)
