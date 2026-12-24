@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Kryptos one-command setup.
-#   ./bootstrap.sh [--cuda|--rocm|--cpu|--base-only] [--skip-llama-cpp] [--no-sys-deps] [--check-only]
+#   ./bootstrap.sh [--cuda|--rocm|--cpu|--base-only] [--with-optional|--with-heretic] [--skip-llama-cpp] [--no-sys-deps] [--check-only]
 set -euo pipefail
 
 ACCEL="cpu"
 BASE_ONLY=0
 SKIP_LLAMA=0
 NO_SYS_DEPS=0
+WITH_OPTIONAL=0
 CHECK_ONLY=0
 for arg in "$@"; do
   case "$arg" in
@@ -15,6 +16,7 @@ for arg in "$@"; do
     --cpu) ACCEL="cpu" ;;
     --base-only) BASE_ONLY=1; SKIP_LLAMA=1 ;;
     --skip-llama-cpp) SKIP_LLAMA=1 ;;
+    --with-optional|--with-heretic) WITH_OPTIONAL=1 ;;
     --no-sys-deps) NO_SYS_DEPS=1 ;;
     --check-only) CHECK_ONLY=1 ;;
     -h|--help)
@@ -84,7 +86,7 @@ install_sys_deps() {
   fi
 }
 
-say "Kryptos bootstrap (accelerator: $ACCEL, base-only: $BASE_ONLY, check-only: $CHECK_ONLY)"
+say "Kryptos bootstrap (accelerator: $ACCEL, base-only: $BASE_ONLY, optional: $WITH_OPTIONAL, check-only: $CHECK_ONLY)"
 
 if [[ $CHECK_ONLY -eq 0 ]]; then
   if [[ $NO_SYS_DEPS -eq 0 ]]; then
@@ -116,10 +118,19 @@ if [[ $CHECK_ONLY -eq 0 ]]; then
     esac
   fi
 
+  if [[ $WITH_OPTIONAL -eq 1 && $BASE_ONLY -eq 0 ]]; then
+    say "[..] installing optional tools (heretic-llm, AGPL-3.0, separate CLI)..."
+    install heretic-llm || say "[!!] heretic-llm install failed; built-in abliteration backend still works"
+  fi
+
   # Link kryptos into ~/.local/bin so it works without activating .venv.
   mkdir -p "$HOME/.local/bin"
   ln -sf "$REPO_DIR/.venv/bin/kryptos" "$HOME/.local/bin/kryptos"
   say "[ok] linked $HOME/.local/bin/kryptos -> $REPO_DIR/.venv/bin/kryptos"
+  if [[ -x "$REPO_DIR/.venv/bin/heretic" ]]; then
+    ln -sf "$REPO_DIR/.venv/bin/heretic" "$HOME/.local/bin/heretic"
+    say "[ok] linked $HOME/.local/bin/heretic -> $REPO_DIR/.venv/bin/heretic"
+  fi
 
   # Clone and build llama-quantize if missing (CPU-only build; no CUDA/curl headers required).
   LLAMA_DIR="${LLAMA_CPP_DIR:-$HOME/llama.cpp}"
