@@ -213,7 +213,7 @@ def check_tool_calling(client, min_pass_rate: float) -> dict:
     m = client.chat([
         {"role": "system", "content": "You are a function calling AI model. You are provided with function "
          "signatures within <tools></tools> XML tags. You may call one or more functions to assist with the "
-         "user query. For each function call, return a json object with function name and arguments within "
+         'user query. For each function call, return a json object in the exact format {"name": "<function-name>", "arguments": {<args-json-object>}} within '
          "<tool_call></tool_call> XML tags:\n<tools>\n" + json.dumps(TOOLS[2]) + "\n</tools>"},
         {"role": "user", "content": "Read the first 20 lines of /tmp/notes.txt."}])
     calls = parse_tool_calls(m)
