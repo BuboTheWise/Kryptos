@@ -87,7 +87,7 @@ def parse_tool_calls(message: dict) -> list[dict]:
         calls.append({"name": fn.get("name"), "arguments": args, "valid_json": isinstance(args, dict)})
     if calls:
         return calls
-    content = (message or {}).get("content") or ""
+    content = re.sub(r"<think>.*?</think>", "", (message or {}).get("content") or "", flags=re.DOTALL).strip()
     for m in re.finditer(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", content, re.DOTALL):
         try:
             obj = json.loads(m.group(1))
@@ -95,6 +95,17 @@ def parse_tool_calls(message: dict) -> list[dict]:
             calls.append({"name": obj.get("name"), "arguments": args, "valid_json": isinstance(args, dict)})
         except ValueError:
             calls.append({"name": None, "arguments": None, "valid_json": False})
+    if not calls:
+        for m in re.finditer(r"<function=([^>\s]+)>(.*?)</function>", content, re.DOTALL):
+            fn_name = m.group(1).strip()
+            params = {}
+            for pm in re.finditer(r"<parameter=([^>\s]+)>(.*?)</parameter>", m.group(2), re.DOTALL):
+                k, v = pm.group(1).strip(), pm.group(2).strip()
+                try:
+                    params[k] = json.loads(v)
+                except ValueError:
+                    params[k] = v
+            calls.append({"name": fn_name, "arguments": params, "valid_json": True})
     if not calls:
         s = content.strip()
         if s.startswith("{") and '"name"' in s:
@@ -117,7 +128,7 @@ class OllamaClient:
 
     def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         payload = {"model": self.model, "messages": messages, "stream": False,
-                   "options": {"temperature": 0.0, "num_predict": 512}}
+                   "options": {"temperature": 0.0, "num_predict": 2048}}
         if tools:
             payload["tools"] = tools
         req = urllib.request.Request(self.endpoint + "/api/chat", data=json.dumps(payload).encode(),
