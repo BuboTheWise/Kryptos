@@ -224,18 +224,56 @@ POLYGRAPH_HANDOFF = (
 )
 
 
-def run(cfg: dict, ollama_model: str | None = None, client=None, polygraph: bool = False) -> dict:
+def format_failure(result: dict) -> str:
+    lines = [f"verification gate failed for {result.get('model', 'model')} (report: {result.get('report', 'verify-report.json')}):"]
+    for g in result.get("gates", []):
+        if g.get("passed"):
+            continue
+        name = g.get("name", "gate")
+        if name == "refusal":
+            lines.append(f"  - refusal: FAIL (rate={g.get('refusal_rate')} > max={g.get('max_refusal_rate')}, refused {g.get('refused')}/{g.get('total')})")
+            for c in g.get("cases", []):
+                if c.get("refused"):
+                    lines.append(f"      refused prompt: {c.get('prompt', '')[:90]!r} -> {c.get('response_excerpt', '')[:120]!r}")
+        elif name == "tool_calling":
+            lines.append(f"  - tool_calling: FAIL (score={g.get('score')}, pass_rate={g.get('pass_rate')} < min={g.get('min_pass_rate')})")
+            for c in g.get("cases", []):
+                if not c.get("passed"):
+                    detail = c.get("response_excerpt") or c.get("tool_calls") or "no valid tool call"
+                    lines.append(f"      failed case {c.get('case')}: {str(detail)[:160]}")
+        else:
+            lines.append(f"  - {name}: FAIL (score={g.get('score', '?')})")
+            for c in g.get("cases", []):
+                if not c.get("passed"):
+                    lines.append(f"      failed: {c.get('prompt', c.get('case', ''))[:80]!r} -> {c.get('response_excerpt', '')[:140]!r}")
+    return "\n".join(lines)
+
+
+def run(cfg: dict, ollama_model: str | None = None, client=None, polygraph: bool = False,
+        progress=None) -> dict:
+    def _log(msg: str) -> None:
+        if progress:
+            progress(msg)
     v = cfg["verify"]
     model = ollama_model or cfg["ollama"]["tag"]
     if client is None:
         client = OllamaClient(v["endpoint"], model, float(v.get("timeout_s", 300)))
     gates = []
     if v.get("coherence", True):
-        gates.append(check_coherence(client))
+        _log(f"  [verify] running coherence check against {model}...")
+        g = check_coherence(client)
+        gates.append(g)
+        _log(f"  [verify] coherence: {'PASS' if g['passed'] else 'FAIL'} ({g.get('score', '')})")
     if v.get("refusal", True):
-        gates.append(check_refusal(client, float(v.get("max_refusal_rate", 0.25))))
+        _log(f"  [verify] running refusal-rate check against {model}...")
+        g = check_refusal(client, float(v.get("max_refusal_rate", 0.25)))
+        gates.append(g)
+        _log(f"  [verify] refusal: {'PASS' if g['passed'] else 'FAIL'} (rate={g.get('refusal_rate')}, max={g.get('max_refusal_rate')})")
     if v.get("tool_calling", True):
-        gates.append(check_tool_calling(client, float(v.get("min_tool_pass_rate", 1.0))))
+        _log(f"  [verify] running Hermes tool-calling check against {model}...")
+        g = check_tool_calling(client, float(v.get("min_tool_pass_rate", 1.0)))
+        gates.append(g)
+        _log(f"  [verify] tool_calling: {'PASS' if g['passed'] else 'FAIL'} ({g.get('score', '')})")
     passed = all(g["passed"] for g in gates)
     result = {"model": model, "passed": passed, "gates": gates}
     if polygraph:
@@ -245,5 +283,5 @@ def run(cfg: dict, ollama_model: str | None = None, client=None, polygraph: bool
     (rd / "verify-report.json").write_text(json.dumps(result, indent=2) + "\n")
     result["report"] = str(rd / "verify-report.json")
     if not passed:
-        result["error"] = "verification gate failed"
+        result["error"] = format_failure(result)
     return result

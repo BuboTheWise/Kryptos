@@ -268,7 +268,7 @@ def dispatch(args, as_json: bool) -> int:
 
     if cmd == "verify":
         from . import verify
-        r = verify.run(cfg, args.ollama_model, polygraph=args.polygraph)
+        r = verify.run(cfg, args.ollama_model, polygraph=args.polygraph, progress=(None if as_json else lambda m: print(m, file=sys.stderr, flush=True)))
         r["command"] = "verify"
         r["ok"] = r["passed"]
         lines = [f"verify {r['model']}: {'PASS' if r['passed'] else 'FAIL'}"]

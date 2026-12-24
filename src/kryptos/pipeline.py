@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -35,7 +36,11 @@ def save_manifest(rd: Path, m: dict) -> None:
 
 
 def run(cfg: dict, from_stage: str | None = None, to_stage: str | None = None,
-        dry_run: bool = False, force: bool = False, create: bool = True) -> dict:
+        dry_run: bool = False, force: bool = False, create: bool = True,
+        verbose: bool = False) -> dict:
+    def _log(msg: str) -> None:
+        if verbose:
+            print(msg, file=sys.stderr, flush=True)
     for s in (from_stage, to_stage):
         if s and s not in STAGES:
             raise ConfigError(f"unknown stage '{s}' (stages: {', '.join(STAGES)})")
@@ -51,11 +56,15 @@ def run(cfg: dict, from_stage: str | None = None, to_stage: str | None = None,
     manifest.setdefault("stages", {})
     results = []
 
-    for stage in selected:
+    total = len(selected)
+    for idx, stage in enumerate(selected, 1):
         prev = manifest["stages"].get(stage, {})
         if not dry_run and not force and prev.get("status") in ("done", "skipped") and stage not in ("doctor",):
+            _log(f"[{idx}/{total}] {stage}: skipped (already done)")
             results.append({"stage": stage, "status": "skipped-already-done"})
             continue
+        t0 = time.monotonic()
+        _log(f"[{idx}/{total}] {stage}: starting{' (dry-run)' if dry_run else ''}...")
         if not dry_run:
             manifest["stages"][stage] = {"status": "running", "started_at": _now()}
             save_manifest(rd, manifest)
@@ -83,9 +92,9 @@ def run(cfg: dict, from_stage: str | None = None, to_stage: str | None = None,
                 if dry_run:
                     r, status = {"action": "run coherence, refusal-rate and tool-calling gates"}, "planned"
                 else:
-                    r = verify.run(cfg)
+                    r = verify.run(cfg, progress=_log if verbose else None)
                     if not r["passed"]:
-                        raise VerifyError("verification gate failed; see verify-report.json")
+                        raise VerifyError(r.get("error") or verify.format_failure(r))
                     status = "done"
             else:  # pragma: no cover
                 raise ConfigError(stage)
@@ -95,6 +104,8 @@ def run(cfg: dict, from_stage: str | None = None, to_stage: str | None = None,
                 save_manifest(rd, manifest)
             setattr(e, "stage", stage)
             raise
+        dt = time.monotonic() - t0
+        _log(f"[{idx}/{total}] {stage}: {'planned' if dry_run else status} ({dt:.1f}s)")
         results.append({"stage": stage, "status": "planned" if dry_run else status, "result": r})
         if not dry_run:
             manifest["stages"][stage] = {"status": status, "finished_at": _now()}
