@@ -97,6 +97,8 @@ Every command accepts `--json` for machine-readable output.
 | `kryptos run <config> [--from-stage S] [--to-stage S] [--dry-run] [--force] [--no-create] [--json]` | Full resumable pipeline with `run-manifest.json` |
 | `kryptos tune <config> [--strengths 0.85,0.70,0.55,0.45,0.35] [--max-trials N] [--skip-pull] [--dry-run] [--json]` | Closed-loop sweep of `abliteration.strength` until coherence, refusal and tool-calling gates all pass |
 | `kryptos publish-release <config> --tag T [--repo BuboTheWise/Kryptos] [--quant Q4_K_M] [--chunk-mb 1900] [--title T] [--notes N] [--dry-run] [--json]` | Stage the quantized GGUF (split into `<name>.partNN` pieces under GitHub's 2 GiB asset limit), a portable `Modelfile`, `kryptos-release.json` and `SHA256SUMS`, then create a public GitHub Release with `gh` |
+| `kryptos bundle <config> [--quant Q4_K_M] [--out PATH] [--compress] [--json]` | Pack a finished run into one portable `.tar` (default, fast) or `.tar.gz` bundle: GGUF, optional `mmproj`, portable `Modelfile`, sanitized manifest and verify report, `kryptos-bundle.json`, `SHA256SUMS` (no ML deps) |
+| `kryptos import-bundle <bundle> [--config C \| --dest DIR] [--install] [--tag T] [--num-ctx N] [--no-create] [--dry-run] [--json]` | Safely extract a bundle (rejects absolute paths, `..`, links and special files), verify `SHA256SUMS`, restore the run layout, optionally `ollama create` |
 
 `kryptos pull` accepts the same reference styles as the Pithos model-install tool (`hf.co/<org>/<repo>`, `https://huggingface.co/<org>/<repo>`). Full weights go to `~/models/hf/<org>/<repo>` by default (override with `--dest` or `$KRYPTOS_MODELS_DIR`), keeping them separate from a GGUF archive in `~/models/archive`.
 
@@ -157,6 +159,30 @@ cd <archive>/<org>/<repo>
 sha256sum -c SHA256SUMS
 ollama create <name> -f Modelfile
 ```
+
+## Move a model between machines (portable bundles)
+
+Forge on a GPU workstation, carry one file to another machine (USB, `scp`), test it there in Ollama / Polygraph, and publish the GitHub Release from that machine. `bundle`, `import-bundle` and `install-gguf` need no ML dependencies.
+
+```bash
+# 1. Forging box: pack the winning quant (default: ollama.quant)
+kryptos bundle configs/qwen35-9b-24gb.yaml                                  # -> runs/<name>/<name>-Q4_K_M.tar
+kryptos bundle configs/qwen35-9b-24gb.yaml --out qwen35-9b-q4km.tar.gz      # gzip on request
+# or: kryptos bundle configs/qwen35-9b-24gb.yaml --compress
+
+# 2. Receiving Pithos / BC-250 box: restore into this clone's run dir and create the Ollama model
+kryptos import-bundle qwen35-9b-q4km.tar.gz --config configs/qwen35-9b-24gb.yaml --install
+#    (to only install into Ollama: kryptos install-gguf qwen35-9b-q4km.tar.gz  -> ~/models/archive/bundles/<stem>/)
+
+# 3. Test with kryptos verify / Polygraph, then publish
+kryptos publish-release configs/qwen35-9b-24gb.yaml --tag qwen35-9b-v1
+```
+
+- **Format:** uncompressed `.tar` by default. Quantized GGUFs barely compress, so a plain `.tar` is much faster to write and read for multi-GB files; `.tar.gz` is written when `--compress` is set or `--out` ends in `.tar.gz` / `.tgz`. Import auto-detects either format.
+- **Contents:** `gguf/<name>-<quant>.gguf` (+ `gguf/mmproj*.gguf` if present), `Modelfile` (relative `FROM ./gguf/...`, `PARAMETER num_ctx 65536`), `kryptos-manifest.json` and `verify-report.json` when present (local paths removed), `kryptos-bundle.json` (format version, name, quant, Ollama tag, `num_ctx`, file list with SHA256s) and `SHA256SUMS` over every payload file. Archive headers carry no owner names.
+- **Import safety:** every member is checked before extraction; absolute paths, `..` traversal, symlinks, hardlinks and device/FIFO entries are rejected. Every file is then checked against `SHA256SUMS`; a mismatch, a missing listed file or an unlisted extra file stops the import.
+- **Destination:** `--config` restores into that config's `output_dir` so `kryptos publish-release <config> --tag <tag>` works immediately; `--dest DIR` restores into `DIR`; otherwise files go to `~/models/archive/bundles/<bundle-stem>/` (archive root from `$PITHOS_MODEL_ARCHIVE`).
+- **Install:** `--install` writes `Modelfile.ollama` (absolute `FROM` paths, `PARAMETER num_ctx` from `--num-ctx`, else the bundle, else 65536) and runs `ollama create <tag> -f Modelfile.ollama`. The portable `Modelfile` is kept unchanged. `--no-create` skips creation. `kryptos install-gguf <bundle.tar|bundle.tar.gz|bundle.tgz>` does the same import (creates the model unless `--no-create`; `--name` sets the tag).
 
 ## How the built-in abliteration works
 

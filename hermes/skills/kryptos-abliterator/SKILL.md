@@ -106,6 +106,22 @@ Options: `--repo <owner>/<repo>` (default `BuboTheWise/Kryptos`), `--quant`, `--
 - A vision projector (`mmproj*.gguf`) is added automatically as a second `FROM`; `--no-mmproj` skips it.
 - Report `status`, `name`, `model_dir`, `files`, `merge` and any `warnings` from the JSON.
 
+## Move a model between machines (portable bundles, no ML deps)
+
+```bash
+# Forging box: one self-contained archive of the winning quant
+kryptos bundle configs/<name>.yaml --out <name>-q4km.tar.gz --json   # or .tar (default): quantized GGUFs barely compress, so .tar is faster
+
+# Receiving Pithos / BC-250 box: restore into this clone's run dir and create the Ollama model
+kryptos import-bundle <name>-q4km.tar.gz --config configs/<name>.yaml --install --json
+#   to only install into Ollama: kryptos install-gguf <name>-q4km.tar.gz --json  (lands in ~/models/archive/bundles/<stem>/)
+
+# Test with kryptos verify / Polygraph, then publish from the receiving box
+kryptos publish-release configs/<name>.yaml --tag <tag> --json
+```
+
+The bundle holds `gguf/<name>-<quant>.gguf` (+ `mmproj` if present), a portable `Modelfile`, sanitized `kryptos-manifest.json` / `verify-report.json`, `kryptos-bundle.json` and `SHA256SUMS`. Import rejects unsafe members (absolute paths, `..`, links, special files) and fails on any `SHA256SUMS` mismatch. Without `--config`/`--dest`, files land in `~/models/archive/bundles/<bundle-stem>/`. Options: `--tag`, `--num-ctx`, `--no-create`, `--dry-run`.
+
 ## Presets
 
 - `configs/qwen35-9b-24gb.yaml`: Qwen/Qwen3.5-9B on a 24 GB CUDA GPU, strength 0.85, Q4_K_M + Q6_K, `num_ctx 65536`, tag `kryptos-qwen35-9b:q4_k_m`.

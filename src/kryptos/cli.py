@@ -43,7 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "and create the Ollama model (base install, no ML deps)")
     p.add_argument("source", help="[hf.co/]<org>/<repo>:<quant>, a huggingface.co URL, "
                                  "gh:<owner>/<repo>@<tag> or a GitHub release URL, a direct https://.../model.gguf URL, "
-                                 "a local .gguf file, or a directory of split .gguf shards")
+                                 "a local .gguf file, a local .tar/.tar.gz bundle made by 'kryptos bundle', or a directory of split .gguf shards")
     p.add_argument("--name", help="Ollama model name (default: repo name without -GGUF plus quant, lowercased)")
     p.add_argument("--archive-dir", help="archive root (default $PITHOS_MODEL_ARCHIVE or ~/models/archive); "
                                         "files go to <root>/<org>/<repo>/")
@@ -81,6 +81,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--title", help="release title")
     p.add_argument("--notes", help="release notes")
     p.add_argument("--dry-run", action="store_true", help="stage the release files but do not upload")
+    _add_json(p)
+
+    p = sub.add_parser("bundle",
+                       help="export a finished run as one portable .tar (default, fast) or .tar.gz bundle "
+                            "(GGUF, Modelfile, manifest, verify report, SHA256SUMS; no ML deps)")
+    p.add_argument("config")
+    p.add_argument("--quant", help="quant to bundle (default: ollama.quant)")
+    p.add_argument("--out", help="output archive path (default <run_dir>/<name>-<quant>.tar; a directory gets the default name)")
+    p.add_argument("--compress", action="store_true",
+                   help="gzip-compress (.tar.gz); quantized GGUFs barely compress, so plain .tar is much faster")
+    _add_json(p)
+
+    p = sub.add_parser("import-bundle",
+                       help="safely extract and verify a .tar/.tar.gz bundle, restore the run layout, optionally ollama create")
+    p.add_argument("bundle", help="bundle archive (.tar, .tar.gz or .tgz)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--config", help="restore into this config's run dir (ready for 'kryptos publish-release')")
+    g.add_argument("--dest", help="restore into this directory (default ~/models/archive/bundles/<bundle-stem>)")
+    p.add_argument("--install", action="store_true", help="run 'ollama create' after import")
+    p.add_argument("--tag", help="Ollama model tag (default: the bundle's tag)")
+    p.add_argument("--num-ctx", type=int, help="PARAMETER num_ctx for the created model (default: the bundle's value or 65536)")
+    p.add_argument("--no-create", action="store_true", help="import and verify only, do not run ollama create")
+    p.add_argument("--dry-run", action="store_true", help="list and safety-check the bundle contents, write nothing")
     _add_json(p)
 
     for name, help_ in (("plan", "validate a config and show footprint, fit and stage plan"),
@@ -267,6 +290,30 @@ def dispatch(args, as_json: bool) -> int:
             lines.append(f"  WARNING: {w}")
         emit(r, as_json, "\n".join(lines))
         return EXIT_OK if r.get("ok") else 1
+
+    if cmd == "bundle":
+        from .config import load_config
+        from . import bundle
+        cfg = load_config(args.config)
+        r = bundle.export_bundle(cfg, quant=args.quant.upper() if args.quant else None, out=args.out,
+                                 compress=args.compress)
+        lines = [f"bundle: {r['status']} {r['name']} ({r['quant']})",
+                 f"  archive: {r['bundle']} ({r['size']} bytes, {'gzip' if r['compressed'] else 'uncompressed tar'})",
+                 "  files: " + ", ".join(r["files"]),
+                 f"  next: {r['next']}"]
+        emit(r, as_json, "\n".join(lines))
+        return EXIT_OK
+
+    if cmd == "import-bundle":
+        from . import bundle
+        cfg = None
+        if args.config:
+            from .config import load_config
+            cfg = load_config(args.config)
+        r = bundle.import_bundle(args.bundle, dest=args.dest, cfg=cfg, install=args.install, tag=args.tag,
+                                 num_ctx=args.num_ctx, no_create=args.no_create, dry_run=args.dry_run)
+        emit(r, as_json, bundle.format_import(r))
+        return EXIT_OK
 
     if cmd == "publish-release":
         from .config import load_config

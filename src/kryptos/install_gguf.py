@@ -482,6 +482,27 @@ def install_gguf(source: str, *, name: str | None = None, archive_dir: str | Non
     if adapter and not Path(adapter).expanduser().exists():
         raise ConfigError(f"adapter not found: {adapter}")
 
+    # Portable bundles made by 'kryptos bundle': delegate to import-bundle.
+    local_candidate = Path(source.strip()).expanduser() if source else None
+    if local_candidate is not None and local_candidate.is_file() and \
+            local_candidate.name.lower().endswith((".tar", ".tar.gz", ".tgz")):
+        from . import bundle as _bundle
+        unsupported = [k for k, v in (("quant", quant), ("mmproj", mmproj), ("adapter", adapter),
+                                      ("system", system or system_file), ("template", template or template_file))
+                       if v]
+        r = _bundle.import_bundle(str(local_candidate), dest=None, cfg=None, install=not (no_create or dry_run),
+                                  tag=name,
+                                  num_ctx=int(num_ctx) if int(num_ctx) != DEFAULT_NUM_CTX else None,
+                                  no_create=no_create, archive_dir=archive_dir, dry_run=dry_run)
+        r["command"] = "install-gguf"
+        r["via"] = "import-bundle"
+        r["source"] = source
+        r["model_dir"] = r["dest"]
+        if unsupported:
+            r.setdefault("warnings", []).append(
+                "ignored for bundles (the bundled Modelfile is used): " + ", ".join(unsupported))
+        return r
+
     src = parse_source(source)
     root = archive_root(archive_dir)
     if src["kind"] in ("gh", "url"):
