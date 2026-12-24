@@ -1,6 +1,7 @@
 """GGUF conversion and quantization via llama.cpp."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -43,6 +44,29 @@ def find_llama_cpp() -> dict:
 def gguf_dir(cfg: dict) -> Path:
     return run_dir(cfg) / "gguf"
 
+def has_vision_tower(src: Path) -> bool:
+    """Return True if a Hugging Face checkpoint config declares a vision tower."""
+    cfg_path = src / "config.json"
+    if not cfg_path.exists():
+        return False
+    try:
+        data = json.loads(cfg_path.read_text())
+    except (OSError, ValueError):
+        return False
+    if data.get("vision_config"):
+        return True
+    archs = " ".join(data.get("architectures") or [])
+    return any(tok in archs for tok in ("ForConditionalGeneration", "VL", "Vision"))
+
+
+def find_mmproj(cfg: dict) -> Path | None:
+    gd = gguf_dir(cfg)
+    if not gd.exists():
+        return None
+    for p in sorted(gd.glob("*mmproj*.gguf")):
+        return p
+    return None
+
 
 def plan_commands(cfg: dict, quants: list[str] | None = None) -> dict:
     tools = find_llama_cpp()
@@ -61,8 +85,17 @@ def plan_commands(cfg: dict, quants: list[str] | None = None) -> dict:
             continue
         quant_cmds.append({"quant": q, "cmd": [tools["quantize"] or "llama-quantize", str(base),
                                                str(gd / f"{cfg['name']}-{q}.gguf"), q]})
+    mmproj_path = gd / f"{cfg['name']}-mmproj-f16.gguf"
+    mmproj_cmd = None
+    if cfg["quantize"].get("mmproj", True) and has_vision_tower(src):
+        mmproj_cmd = [tools["convert"] or "convert_hf_to_gguf.py", str(src), "--mmproj",
+                      "--outfile", str(mmproj_path), "--outtype", "f16"]
+        if mmproj_cmd[0].endswith(".py"):
+            mmproj_cmd = [sys.executable] + mmproj_cmd
     return {"tools": tools, "source": str(src), "base_gguf": str(base),
-            "convert_cmd": convert_cmd, "quant_cmds": quant_cmds}
+            "convert_cmd": convert_cmd, "quant_cmds": quant_cmds,
+            "mmproj_gguf": str(mmproj_path) if mmproj_cmd else None,
+            "mmproj_cmd": mmproj_cmd}
 
 
 def run(cfg: dict, quants: list[str] | None = None, dry_run: bool = False) -> dict:
@@ -98,5 +131,12 @@ def run(cfg: dict, quants: list[str] | None = None, dry_run: bool = False) -> di
             if r.returncode != 0 or not target.exists():
                 raise KryptosError(f"llama-quantize {qc['quant']} failed (exit {r.returncode}); see {log}")
             outputs[qc["quant"]] = str(target)
+        if p.get("mmproj_cmd") and p.get("mmproj_gguf"):
+            mm = Path(p["mmproj_gguf"])
+            if not mm.exists():
+                r = subprocess.run(p["mmproj_cmd"], stdout=lf, stderr=subprocess.STDOUT)
+                if r.returncode != 0 or not mm.exists():
+                    raise KryptosError(f"mmproj vision projector conversion failed (exit {r.returncode}); see {log}")
+            outputs["mmproj"] = str(mm)
     p.update({"status": "done", "outputs": outputs, "log": str(log)})
     return p
