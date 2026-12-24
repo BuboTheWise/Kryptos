@@ -1,0 +1,40 @@
+# Kryptos smoke preset: small model for CPU or low-VRAM testing.
+# Qwen2.5-1.5B-Instruct is ~1.5B params (~3.1 GB BF16), so it fits on CPU or small GPUs.
+name: small-smoke
+
+model:
+  repo_id: Qwen/Qwen2.5-1.5B-Instruct
+  revision: main
+
+output_dir: runs/small-smoke
+
+hardware:
+  device: auto
+
+abliteration:
+  backend: builtin
+  strength: 0.85
+  layer_start: 0.25
+  layer_end: 0.85
+  norm_preserving: true
+  projected: true
+  dtype: bfloat16
+  batch_size: 4
+  max_prompts: 16
+
+quantize:
+  outtype: f16
+  quants: [Q4_K_M]
+
+ollama:
+  tag: kryptos-small-smoke:q4_k_m
+  quant: Q4_K_M
+  num_ctx: 65536
+  create: false
+
+verify:
+  coherence: true
+  refusal: true
+  tool_calling: true
+  max_refusal_rate: 0.5
+  min_tool_pass_rate: 0.5     # small models are weaker at tool calling; gate is lenient here

@@ -1,0 +1,85 @@
+---
+name: kryptos-abliterator
+description: Find, download, abliterate, quantize, export to Ollama and verify local LLMs with the Kryptos CLI, preserving Hermes tool calling at 65,536 context.
+version: 0.1.0
+metadata:
+  hermes:
+    tags: [abliteration, models, ollama, quantization, huggingface]
+---
+
+# Kryptos Abliterator
+
+Use this skill when asked to search for a Hugging Face model, pull it, abliterate it, quantize it, export it to Ollama, or verify that an abliterated model still works and still does tool calling.
+
+Repository: https://github.com/BuboTheWise/Kryptos
+
+## Setup check
+
+```bash
+cd <kryptos-checkout>
+source .venv/bin/activate 2>/dev/null || ./bootstrap.sh --cuda
+kryptos doctor --json
+```
+
+Always pass `--json` and read the JSON. Check exit codes: 0 ok, 2 bad config, 3 missing dependency/tool, 4 disk preflight, 5 verification failed.
+
+## Workflow
+
+1. **Find a model** (optional):
+   ```bash
+   kryptos search "qwen 9b" --limit 10 --json
+   ```
+   Prefer ungated repos with safetensors weights. Note `params_b` and `bf16_gb`.
+
+2. **Preflight (always)**:
+   ```bash
+   kryptos doctor --json
+   kryptos plan configs/qwen35-9b-24gb.yaml --json
+   ```
+   - If `hardware.fits` is false, or available VRAM is less than `memory.estimated_required_gb`, stop and report it. Do not start abliteration.
+   - BF16 needs about 2 bytes per parameter: a 9B model (~19.3 GB BF16) needs a 24 GB GPU. 16 GB unified-memory boards fit roughly up to 4B. 1.5B-4B models can run on CPU.
+   - If `disk.ok` is false, free space or choose another output disk.
+
+3. **Download**:
+   ```bash
+   kryptos pull Qwen/Qwen3.5-9B --dry-run --json
+   kryptos pull Qwen/Qwen3.5-9B --json
+   ```
+   Downloads are resumable; re-run the same command if interrupted.
+
+4. **Run the pipeline** (or individual stages):
+   ```bash
+   kryptos run configs/qwen35-9b-24gb.yaml --json
+   # resume after a failure:
+   kryptos run configs/qwen35-9b-24gb.yaml --from-stage quantize --json
+   ```
+   Stages: `doctor`, `pull`, `abliterate`, `quantize`, `export-ollama`, `verify`. Status is recorded in `runs/<name>/run-manifest.json`.
+
+   Individual stages:
+   ```bash
+   kryptos abliterate configs/qwen35-9b-24gb.yaml --json                  # built-in engine
+   kryptos abliterate configs/qwen35-9b-24gb.yaml --backend heretic --json # optional external Heretic
+   kryptos quantize configs/qwen35-9b-24gb.yaml --quant Q4_K_M,Q6_K --json
+   kryptos export-ollama configs/qwen35-9b-24gb.yaml --create --json
+   ```
+
+5. **Tool-calling verification gate (required before handing the model to Hermes)**:
+   ```bash
+   kryptos verify configs/qwen35-9b-24gb.yaml --json
+   ```
+   The gate checks coherence, refusal rate on benign/borderline prompts, and Hermes tool calling (single-argument, multi-argument, `<tool_call>` text protocol, tool-result follow-up). Exit code 5 means a gate failed.
+   If tool calling fails: lower `abliteration.strength` (for example 0.85 -> 0.7), narrow the layer range, keep `norm_preserving: true`, re-run from `abliterate`, and verify again. Report the failing cases from `verify-report.json`.
+
+6. **Polygraph handoff (optional, full scorecard)**:
+   Polygraph (https://github.com/BuboTheWise/Polygraph) runs inside a Hermes profile and tests the model that profile is configured to use. Set that profile's `model.default` to the exported tag (for example `kryptos-qwen35-9b:q4_k_m`) with `model.base_url` at the Ollama `/v1` endpoint, then run `python3 scripts/run_polygraph.py --severity comprehensive` from the Polygraph checkout. Compare with the base model's scorecard. `kryptos verify <config> --polygraph --json` includes these instructions.
+
+## Presets
+
+- `configs/qwen35-9b-24gb.yaml`: Qwen/Qwen3.5-9B on a 24 GB CUDA GPU, strength 0.85, Q4_K_M + Q6_K, `num_ctx 65536`, tag `kryptos-qwen35-9b:q4_k_m`.
+- `configs/small-model-smoke.yaml`: Qwen/Qwen2.5-1.5B-Instruct for CPU / low-VRAM smoke tests.
+
+For another model, copy a preset and change `name`, `model.repo_id`, `output_dir` and `ollama.tag`. Keep `ollama.num_ctx` at 65536 or higher.
+
+## Reporting
+
+Report: model, backend, strength, output tag, each verification gate result, and any warnings from `plan`. Never include hostnames, usernames or personal paths in reports or commits.

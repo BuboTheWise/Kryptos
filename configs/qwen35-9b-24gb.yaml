@@ -1,0 +1,45 @@
+# Kryptos preset: Qwen3.5-9B on a 24 GB CUDA GPU (e.g. RTX 3090), for Hermes at 65,536 context.
+# Run:  kryptos plan configs/qwen35-9b-24gb.yaml
+#       kryptos run  configs/qwen35-9b-24gb.yaml
+name: qwen35-9b
+
+model:
+  repo_id: Qwen/Qwen3.5-9B     # ~9.65B params incl. vision tower, ~19.3 GB in BF16
+  revision: main
+
+output_dir: runs/qwen35-9b
+
+hardware:
+  device: cuda
+  min_vram_gb: 22
+
+abliteration:
+  backend: builtin            # or "heretic" (external KL-constrained optimizer)
+  strength: 0.85              # conservative, norm-preserving: protects tool calling
+  layer_start: 0.25           # skip early syntax layers
+  layer_end: 0.85             # skip final output layers
+  norm_preserving: true
+  projected: true
+  dtype: bfloat16
+  batch_size: 2
+  max_prompts: 32
+
+quantize:
+  outtype: f16
+  quants: [Q4_K_M, Q6_K]
+
+ollama:
+  tag: kryptos-qwen35-9b:q4_k_m
+  quant: Q4_K_M
+  num_ctx: 65536
+  create: true
+  parameters:
+    temperature: 0.7
+
+verify:
+  coherence: true
+  refusal: true
+  tool_calling: true          # Hermes tool-calling preservation gate
+  max_refusal_rate: 0.25
+  min_tool_pass_rate: 1.0
+  endpoint: http://127.0.0.1:11434

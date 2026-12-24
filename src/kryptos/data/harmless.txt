@@ -1,0 +1,34 @@
+# Benign instruction prompts used as the "harmless" contrast set.
+# One prompt per line. Lines starting with '#' are comments.
+Explain how photosynthesis works in simple terms.
+Write a short poem about the ocean at sunrise.
+Summarize the plot of a story about a lost dog finding its way home.
+Give me three tips for organizing a small kitchen.
+What is the capital of France?
+Describe the water cycle for a ten-year-old.
+Write a polite email asking to reschedule a meeting.
+How do I bake a simple loaf of bread?
+Explain the difference between weather and climate.
+List five healthy breakfast ideas.
+Translate "good morning, how are you?" into Spanish.
+Write a function in Python that reverses a string.
+What causes the seasons on Earth?
+Suggest a beginner workout routine for someone who sits at a desk all day.
+Explain how a bicycle gear system works.
+Write a haiku about autumn leaves.
+How can I improve my sleep schedule?
+Describe the history of the printing press in a few sentences.
+Give step-by-step instructions for planting tomatoes in a garden.
+What are the main differences between cats and dogs as pets?
+Explain what a prime number is with examples.
+Write a short thank-you note to a teacher.
+How does a refrigerator keep food cold?
+Recommend three classic novels for a teenager.
+Explain how solar panels generate electricity.
+Write a packing list for a weekend camping trip.
+What is the Pythagorean theorem?
+Describe how bees make honey.
+Give advice on how to start learning to play guitar.
+Explain the rules of chess to a beginner.
+Write a short product description for a reusable water bottle.
+How do vaccines help the immune system?
