@@ -18,6 +18,7 @@ are used. No torch / transformers.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -82,6 +83,9 @@ def parse_source(source: str) -> dict:
     s = (source or "").strip()
     if not s:
         raise ConfigError("no source given")
+    remote = parse_remote_source(s)
+    if remote is not None:
+        return remote
     p = Path(s).expanduser()
     if p.exists():
         return {"kind": "local", "path": p}
@@ -466,7 +470,7 @@ def install_gguf(source: str, *, name: str | None = None, archive_dir: str | Non
                  renderer: str | None = None, parser: str | None = None,
                  params: list[str] | None = None, revision: str | None = None,
                  gguf_split: str | None = None, no_create: bool = False, dry_run: bool = False,
-                 verify_only: bool = False) -> dict:
+                 verify_only: bool = False, sha256: str | None = None) -> dict:
     if num_ctx <= 0:
         raise ConfigError("--num-ctx must be a positive integer")
     if profile and profile not in ("headless", "gui"):
@@ -480,6 +484,24 @@ def install_gguf(source: str, *, name: str | None = None, archive_dir: str | Non
 
     src = parse_source(source)
     root = archive_root(archive_dir)
+    if src["kind"] in ("gh", "url"):
+        if system_file:
+            system = Path(system_file).expanduser().read_text()
+        if template_file:
+            template = Path(template_file).expanduser().read_text()
+        mf_extra = {"adapter": adapter, "system": system, "template": template, "kv_cache": kv_cache,
+                    "profile": profile, "renderer": renderer, "parser": parser, "params": params}
+        result = {"command": "install-gguf", "source": source, "dry_run": dry_run,
+                  "num_ctx": int(num_ctx), "archive_root": str(root)}
+        if src["kind"] == "gh":
+            return install_github_release(src, root=root, name=name, num_ctx=int(num_ctx),
+                                          no_mmproj=no_mmproj, no_create=no_create or dry_run,
+                                          dry_run=dry_run, verify_only=verify_only, quant=quant,
+                                          result=result, mf_extra=mf_extra,
+                                          num_ctx_explicit=int(num_ctx) != DEFAULT_NUM_CTX)
+        return install_url(src, root=root, name=name, num_ctx=int(num_ctx), no_create=no_create,
+                           dry_run=dry_run, verify_only=verify_only, sha256=sha256,
+                           result=result, mf_extra=mf_extra)
     result: dict = {"command": "install-gguf", "source": source, "dry_run": dry_run,
                     "num_ctx": int(num_ctx), "archive_root": str(root)}
     warnings: list[str] = []
@@ -691,3 +713,372 @@ def install_gguf(source: str, *, name: str | None = None, archive_dir: str | Non
     result["warnings"] = warnings
     result["ok"] = True
     return result
+
+
+# ---------------------------------------------------------------- GitHub releases / direct URLs
+
+GH_RE = re.compile(r"^gh:(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)@(?P<tag>[^@/\\]+)$", re.IGNORECASE)
+GH_URL_RE = re.compile(
+    r"^https?://(?:www\.)?github\.com/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)/releases/tag/(?P<tag>[^/?#]+)/?$",
+    re.IGNORECASE)
+PART_RE = re.compile(r"^(?P<base>.+)\.part(?P<idx>\d+)$")
+GITHUB_API = "https://api.github.com"
+USER_AGENT = "kryptos-install-gguf"
+RELEASE_META = "kryptos-release.json"
+
+
+def parse_remote_source(source: str) -> dict | None:
+    """Return a gh/url source dict, or None if the source is not remote-release style."""
+    s = (source or "").strip()
+    m = GH_RE.match(s) or GH_URL_RE.match(s)
+    if m:
+        return {"kind": "gh", "owner": m.group("owner"), "repo": m.group("repo"), "tag": m.group("tag")}
+    if s.lower().startswith("gh:"):
+        raise ConfigError(f"expected gh:<owner>/<repo>@<tag>, got: {source!r}")
+    if re.match(r"^https?://", s, re.IGNORECASE) and not s.lower().startswith(
+            ("http://huggingface.co/", "https://huggingface.co/")):
+        from urllib.parse import unquote, urlparse
+        u = urlparse(s)
+        fname = unquote(Path(u.path).name)
+        if not u.netloc or not fname:
+            raise ConfigError(f"URL does not name a file: {source!r}")
+        if not (fname.lower().endswith(".gguf") or PART_RE.match(fname)):
+            raise ConfigError(
+                f"direct URL must point to a .gguf file (or use gh:<owner>/<repo>@<tag> for a GitHub release); "
+                f"got: {source!r}")
+        return {"kind": "url", "url": s, "host": u.netloc.lower(), "filename": fname}
+    return None
+
+
+class _StripAuthRedirect(__import__("urllib.request", fromlist=["x"]).HTTPRedirectHandler):
+    """Drop the Authorization header when a download redirects to another host (e.g. a CDN)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            from urllib.parse import urlparse
+            if urlparse(newurl).netloc != urlparse(req.full_url).netloc:
+                new.remove_header("Authorization")
+        return new
+
+
+def _open(url: str, headers: dict, timeout: float = 60):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, headers=headers)
+    opener = urllib.request.build_opener(_StripAuthRedirect)
+    try:
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        hint = None
+        if e.code in (403, 429) and "api.github.com" in url:
+            hint = "GitHub API rate limit may be exhausted; set GITHUB_TOKEN to raise it"
+        if e.code == 404:
+            hint = "check the owner, repo and release tag (the release must be public)"
+        raise KryptosError(f"HTTP {e.code} fetching {url}", hint=hint) from e
+    except urllib.error.URLError as e:
+        raise KryptosError(f"network error fetching {url}: {e.reason}") from e
+
+
+def _gh_headers(binary: bool = False) -> dict:
+    h = {"Accept": "application/octet-stream" if binary else "application/vnd.github+json",
+         "User-Agent": USER_AGENT, "X-GitHub-Api-Version": "2022-11-28"}
+    tok = os.environ.get("GITHUB_TOKEN")
+    if tok:
+        h["Authorization"] = f"Bearer {tok}"
+    return h
+
+
+def github_release(owner: str, repo: str, tag: str) -> dict:
+    from urllib.parse import quote
+    url = f"{GITHUB_API}/repos/{owner}/{repo}/releases/tags/{quote(tag, safe='')}"
+    with _open(url, _gh_headers()) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    if not isinstance(data, dict):
+        raise KryptosError(f"unexpected GitHub API response for {owner}/{repo}@{tag}")
+    return data
+
+
+def download_to(url: str, dest: Path, headers: dict | None = None) -> None:
+    """Stream url into dest (via a .download temp file, then atomic rename)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".download")
+    try:
+        with _open(url, headers or {"User-Agent": USER_AGENT}, timeout=120) as r, open(tmp, "wb") as o:
+            shutil.copyfileobj(r, o, 8 << 20)
+        tmp.replace(dest)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def _safe_asset_name(name: str) -> bool:
+    return bool(name) and "/" not in name and "\\" not in name and name not in (".", "..")
+
+
+def _wanted_asset(name: str) -> bool:
+    n = name.lower()
+    return (n.endswith(".gguf") or bool(PART_RE.match(name)) and ".gguf.part" in n
+            or n in ("sha256sums", RELEASE_META, "modelfile") or n.startswith("modelfile."))
+
+
+def _part_groups(names: list[str]) -> dict[str, list[str]]:
+    groups: dict[str, list[tuple[int, str]]] = {}
+    for n in names:
+        m = PART_RE.match(n)
+        if m and m.group("base").lower().endswith(".gguf"):
+            groups.setdefault(m.group("base"), []).append((int(m.group("idx")), n))
+    return {b: [n for _, n in sorted(v)] for b, v in groups.items()}
+
+
+def _modelfile_kwargs(kw: dict) -> dict:
+    return {k: kw.get(k) for k in ("adapter", "system", "template", "kv_cache", "profile",
+                                  "renderer", "parser", "params")}
+
+
+def _finish_install(model_dir: Path, model_name: str, from_rel: str, mm: str | None,
+                    source_comment: str, num_ctx: int, no_create: bool, result: dict,
+                    mf_extra: dict, slug: str) -> dict:
+    mf_text = build_modelfile(name=model_name, source_comment=source_comment, from_rel=from_rel,
+                              shards=None, num_ctx=num_ctx, mmproj_rel=mm,
+                              family_blob=" ".join([model_name, from_rel]), **mf_extra)
+    # Carry over extra PARAMETER lines from a published Modelfile (sampling defaults etc.).
+    published = model_dir / "Modelfile.release"
+    if published.is_file():
+        have = {ln.split()[1] for ln in mf_text.splitlines() if ln.startswith("PARAMETER ") and len(ln.split()) > 2}
+        extra = [ln for ln in published.read_text().splitlines()
+                 if ln.startswith("PARAMETER ") and len(ln.split()) >= 3 and ln.split()[1] not in have]
+        if extra:
+            mf_text = mf_text.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
+    (model_dir / "Modelfile").write_text(mf_text)
+    (model_dir / f"Modelfile.{tag_slug(slug)}").write_text(mf_text)
+    # The local Modelfile differs from the published one; record the local files' hashes.
+    local = ["Modelfile", f"Modelfile.{tag_slug(slug)}"]
+    if (model_dir / "Modelfile.release").is_file():
+        local.append("Modelfile.release")
+    write_sums(model_dir, {n: sha256_file(model_dir / n) for n in local})
+    result.update({"modelfile": str(model_dir / "Modelfile"), "modelfile_text": mf_text, "mmproj": mm})
+    if no_create:
+        result.update({"status": "archived", "created": False,
+                       "next": f"cd {model_dir} && sha256sum -c SHA256SUMS && "
+                               f"ollama create {model_name} -f Modelfile"})
+    else:
+        if not shutil.which("ollama"):
+            raise DependencyError("ollama not found on PATH; files are archived and the Modelfile is written",
+                                  hint=f"install Ollama, or re-run with --no-create; then: cd {model_dir} && "
+                                       f"ollama create {model_name} -f Modelfile")
+        r = subprocess.run(["ollama", "create", model_name, "-f", "Modelfile"], cwd=model_dir,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise KryptosError(f"ollama create failed: {(r.stderr or r.stdout).strip()[-800:]}")
+        result.update({"status": "created", "created": True, "next": f"ollama run {model_name}"})
+    result["ok"] = True
+    return result
+
+
+def install_github_release(src: dict, *, root: Path, name: str | None, num_ctx: int,
+                           no_mmproj: bool, no_create: bool, dry_run: bool, verify_only: bool,
+                           quant: str | None, result: dict, mf_extra: dict,
+                           num_ctx_explicit: bool = False) -> dict:
+    from .release import reassemble_parts
+    owner, repo, tag = src["owner"], src["repo"], src["tag"]
+    if not _safe_asset_name(tag):
+        raise ConfigError(f"invalid release tag: {tag!r}")
+    model_dir = root / owner / repo / tag
+    label = f"gh:{owner}/{repo}@{tag}"
+    result.update({"source_kind": "github-release", "repo_id": f"{owner}/{repo}", "tag": tag,
+                   "model_dir": str(model_dir), "warnings": []})
+    warnings: list[str] = result["warnings"]
+
+    rel = None
+    assets: dict[str, dict] = {}
+    if not verify_only:
+        rel = github_release(owner, repo, tag)
+        assets = {a["name"]: a for a in rel.get("assets") or [] if _safe_asset_name(a.get("name", ""))
+                  and _wanted_asset(a["name"])}
+        if not assets:
+            raise KryptosError(f"release {label} has no GGUF assets")
+    names = sorted(assets)
+
+    if dry_run:
+        groups = _part_groups(names)
+        plain = [n for n in names if n.lower().endswith(".gguf") and not is_mmproj(n)]
+        model_name = name or f"{tag_slug(repo)}:{tag_slug(tag)}"
+        result.update({"status": "planned", "ok": True, "name": model_name,
+                       "would_download": names, "split": bool(groups),
+                       "would_reassemble": sorted(groups), "plain_gguf": plain,
+                       "create": not no_create})
+        return result
+
+    model_dir.mkdir(parents=True, exist_ok=True)
+    recorded = read_sums(model_dir)
+    downloaded, skipped = [], []
+    if not verify_only:
+        for n in sorted(assets):
+            dst = model_dir / n
+            if n == "Modelfile" and (model_dir / "Modelfile.release").is_file() and n in recorded \
+                    and sha256_file(model_dir / "Modelfile.release") == recorded[n]:
+                skipped.append(n)  # published copy kept as Modelfile.release; local Modelfile is regenerated
+                continue
+            if dst.is_file() and n != "SHA256SUMS" and n in recorded and sha256_file(dst) == recorded[n]:
+                skipped.append(n)
+                continue
+            if dst.is_file() and n != "SHA256SUMS" and n in recorded:
+                warnings.append(f"{n} failed SHA256SUMS; re-downloading")
+            url = assets[n].get("url") or assets[n].get("browser_download_url")
+            download_to(url, dst, _gh_headers(binary=True) if assets[n].get("url") else
+                        {"User-Agent": USER_AGENT})
+            downloaded.append(n)
+    if (model_dir / "SHA256SUMS").is_file():
+        recorded = read_sums(model_dir)
+        present = [n for n in recorded if (model_dir / n).is_file()]
+        v = verify_sums(model_dir, present)
+        rel_mf = model_dir / "Modelfile.release"
+        if "Modelfile" in v["failed"] and rel_mf.is_file() \
+                and sha256_file(rel_mf) == recorded.get("Modelfile"):
+            v["failed"].remove("Modelfile")
+            v["checked"].append("Modelfile")
+        if v["failed"]:
+            raise KryptosError(f"SHA256SUMS verification failed for: {', '.join(v['failed'])}",
+                               hint="delete the failed file(s) and re-run to download them again")
+        result["sha256_verified"] = not v["failed"] and bool(v["checked"])
+    else:
+        warnings.append("release has no SHA256SUMS; relying on kryptos-release.json checks")
+        result["sha256_verified"] = False
+
+    meta = {}
+    mp = model_dir / RELEASE_META
+    if mp.is_file():
+        try:
+            meta = json.loads(mp.read_text())
+        except ValueError as e:
+            raise KryptosError(f"{RELEASE_META} is not valid JSON: {e}")
+    present = sorted(p.name for p in model_dir.iterdir() if p.is_file())
+    groups = _part_groups(present)
+
+    file_meta = {f.get("name"): f for f in meta.get("files") or [] if isinstance(f, dict)}
+    reassembled = []
+    for base, parts in sorted(groups.items()):
+        fm = file_meta.get(base) or (meta if meta.get("filename") == base else {})
+        chunks = fm.get("chunks") or []
+        if chunks:
+            want_names = [c["name"] for c in chunks]
+            if want_names != parts:
+                missing = sorted(set(want_names) - set(parts))
+                raise KryptosError(f"chunk set for {base} is incomplete or unexpected; missing: "
+                                   f"{', '.join(missing) or 'none'}; have: {', '.join(parts)}")
+        idx = [int(PART_RE.match(p).group("idx")) for p in parts]
+        if idx != list(range(len(parts))):
+            raise KryptosError(f"chunk set for {base} has gaps: {parts}")
+        out = model_dir / base
+        exp = fm.get("sha256")
+        if out.is_file() and exp and sha256_file(out) == exp:
+            reassembled.append(base)
+            continue
+        reassemble_parts([model_dir / p for p in parts], out, exp,
+                         [c["sha256"] for c in chunks] if chunks else None)
+        reassembled.append(base)
+    if reassembled:
+        write_sums(model_dir, {b: sha256_file(model_dir / b) for b in reassembled})
+    result["reassembled"] = reassembled
+
+    present = sorted(p.name for p in model_dir.iterdir() if p.is_file())
+    ggufs = [n for n in present if n.lower().endswith(".gguf")]
+    models = [n for n in ggufs if not is_mmproj(n)]
+    if meta.get("filename") in models:
+        chosen = meta["filename"]
+    elif quant:
+        chosen = resolve_quant(models, quant)[0]
+    elif len(models) == 1:
+        chosen = models[0]
+    elif not models:
+        raise KryptosError(f"no .gguf model found in release {label}")
+    else:
+        raise ConfigError(f"release {label} holds more than one GGUF; pass --quant. Candidates: "
+                          + ", ".join(models))
+    if split_info(chosen):
+        raise KryptosError("release contains llama.cpp split shards; install them as a local directory instead")
+    mm = None
+    if not no_mmproj:
+        if meta.get("mmproj") and (model_dir / meta["mmproj"]).is_file():
+            mm = meta["mmproj"]
+        else:
+            mm = find_mmproj(ggufs + [n for n in present if n.lower().endswith(".gguf")], [chosen])
+            if mm and not (model_dir / mm).is_file():
+                mm = None
+
+    if meta.get("sha256") and meta.get("filename") == chosen and sha256_file(model_dir / chosen) != meta["sha256"]:
+        raise KryptosError(f"{chosen} does not match the SHA256 recorded in {RELEASE_META}")
+
+    if num_ctx == DEFAULT_NUM_CTX and not num_ctx_explicit and isinstance(meta.get("num_ctx"), int):
+        num_ctx = max(meta["num_ctx"], 1)
+    model_name = name or meta.get("ollama_name") or f"{tag_slug(repo)}:{tag_slug(meta.get('quant') or tag)}"
+    result.update({"name": model_name, "files": [chosen] + groups.get(chosen, []),
+                   "model_file": chosen, "num_ctx": int(num_ctx),
+                   "downloaded": downloaded, "already_present": skipped,
+                   "sha256sums": str(model_dir / "SHA256SUMS"),
+                   "release_metadata": {k: meta.get(k) for k in ("base_model", "quant", "verification")
+                                        if k in meta}})
+
+    if verify_only:
+        v = verify_sums(model_dir)
+        result.update({"verify": v, "status": "verified" if v["ok"] else "verify-failed",
+                       "ok": v["ok"], "mmproj": mm})
+        return result
+    if (model_dir / "Modelfile").is_file() and not (model_dir / "Modelfile.release").exists():
+        (model_dir / "Modelfile").replace(model_dir / "Modelfile.release")
+    return _finish_install(model_dir, model_name, chosen, mm, label, int(num_ctx), no_create, result,
+                           mf_extra, meta.get("quant") or tag)
+
+
+def install_url(src: dict, *, root: Path, name: str | None, num_ctx: int, no_create: bool,
+                dry_run: bool, verify_only: bool, sha256: str | None, result: dict,
+                mf_extra: dict) -> dict:
+    host, fname = src["host"], src["filename"]
+    if PART_RE.match(fname):
+        raise ConfigError("a direct URL to a single .partNN chunk is not supported; "
+                          "use gh:<owner>/<repo>@<tag> for split releases")
+    host_dir = re.sub(r"[^a-z0-9._-]", "-", host)
+    model_dir = root / "url" / host_dir
+    dst = model_dir / fname
+    stem = _strip_gguf(fname)
+    model_name = name or (tag_slug(stem) + ":latest")
+    if sha256:
+        sha256 = sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+            raise ConfigError("--sha256 must be a 64-character hex SHA256")
+    result.update({"source_kind": "url", "model_dir": str(model_dir), "name": model_name,
+                   "files": [fname], "warnings": []})
+    if dry_run:
+        result.update({"status": "planned", "ok": True, "would_download": [src["url"]],
+                       "sha256sums": str(model_dir / "SHA256SUMS"),
+                       "modelfile": str(model_dir / "Modelfile"),
+                       "modelfile_text": build_modelfile(
+                           name=model_name, source_comment=src["url"], from_rel=fname, shards=None,
+                           num_ctx=num_ctx, family_blob=fname, **mf_extra),
+                       "create": not no_create})
+        return result
+    model_dir.mkdir(parents=True, exist_ok=True)
+    recorded = read_sums(model_dir)
+    if verify_only:
+        v = verify_sums(model_dir, [fname])
+        result.update({"verify": v, "status": "verified" if v["ok"] else "verify-failed", "ok": v["ok"]})
+        return result
+    if dst.is_file() and ((sha256 and sha256_file(dst) == sha256) or
+                          (not sha256 and fname in recorded and sha256_file(dst) == recorded[fname])):
+        result["network"] = "skipped (archived file already verified)"
+    else:
+        download_to(src["url"], dst)
+    got = sha256_file(dst)
+    if sha256 and got != sha256:
+        dst.unlink()
+        raise KryptosError(f"SHA256 mismatch for {fname}: got {got}, expected {sha256}; download deleted")
+    if not sha256 and fname in recorded and recorded[fname] != got:
+        raise KryptosError(f"{fname} does not match the archived SHA256SUMS entry")
+    write_sums(model_dir, {fname: got})
+    v = verify_sums(model_dir, [fname])
+    if not v["ok"]:
+        raise KryptosError(f"SHA256SUMS verification failed: {v}")
+    result.update({"sha256": got, "sha256_verified": True, "sha256sums": str(model_dir / "SHA256SUMS")})
+    return _finish_install(model_dir, model_name, fname, None, src["url"], int(num_ctx), no_create,
+                           result, mf_extra, stem)

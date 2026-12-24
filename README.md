@@ -96,6 +96,7 @@ Every command accepts `--json` for machine-readable output.
 | `kryptos verify <config> [--ollama-model NAME] [--polygraph] [--json]` | Coherence, refusal-rate and Hermes tool-calling gates |
 | `kryptos run <config> [--from-stage S] [--to-stage S] [--dry-run] [--force] [--no-create] [--json]` | Full resumable pipeline with `run-manifest.json` |
 | `kryptos tune <config> [--strengths 0.85,0.70,0.55,0.45,0.35] [--max-trials N] [--skip-pull] [--dry-run] [--json]` | Closed-loop sweep of `abliteration.strength` until coherence, refusal and tool-calling gates all pass |
+| `kryptos publish-release <config> --tag T [--repo BuboTheWise/Kryptos] [--quant Q4_K_M] [--chunk-mb 1900] [--title T] [--notes N] [--dry-run] [--json]` | Stage the quantized GGUF (split into `<name>.partNN` pieces under GitHub's 2 GiB asset limit), a portable `Modelfile`, `kryptos-release.json` and `SHA256SUMS`, then create a public GitHub Release with `gh` |
 
 `kryptos pull` accepts the same reference styles as the Pithos model-install tool (`hf.co/<org>/<repo>`, `https://huggingface.co/<org>/<repo>`). Full weights go to `~/models/hf/<org>/<repo>` by default (override with `--dest` or `$KRYPTOS_MODELS_DIR`), keeping them separate from a GGUF archive in `~/models/archive`.
 
@@ -114,7 +115,7 @@ Every command accepts `--json` for machine-readable output.
 
 `kryptos install-gguf` follows the same conventions as the Pithos model-install tool, so archives made by either are interchangeable:
 
-- **Sources:** `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a `https://huggingface.co/...` URL (including a `resolve/.../file.gguf` link), a local `.gguf` file (any shard of a split set works), or a local directory of split `.gguf` shards.
+- **Sources:** `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a `https://huggingface.co/...` URL (including a `resolve/.../file.gguf` link), `gh:<owner>/<repo>@<tag>` or a GitHub release page URL, a direct `https://.../model.gguf` URL, a local `.gguf` file (any shard of a split set works), or a local directory of split `.gguf` shards.
 - **Quant matching** uses the Pithos order: exact file, quant subfolder, `<stem>-<tag>.gguf`, then a single loose match. A split set is always taken whole; a missing shard or an ambiguous tag stops with an error.
 - **Archive:** files are stored as published in `<archive-root>/<org>/<repo>/`. The archive root is `--archive-dir`, else `$PITHOS_MODEL_ARCHIVE`, else `~/models/archive`. Loose local files go under `local/<stem>/`; files already inside the archive are used in place. The model card (`README.md`) and `LICENSE` are copied when published.
 - **`SHA256SUMS`:** standard `sha256sum` format with paths relative to the model folder, so `sha256sum -c SHA256SUMS` works. If the archived files already pass `SHA256SUMS`, a Hub ref is served with no network access. `--verify` only checks the archive.
@@ -129,7 +130,25 @@ kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M                   # ar
 kryptos install-gguf unsloth/Qwen4-35B-A3B-GGUF:UD-IQ2_XXS --no-create       # split set: archive only
 kryptos install-gguf ./Qwen3.5-9B-Q6_K.gguf --name kryptos-qwen35-9b:q6_k    # local file from kryptos quantize
 kryptos install-gguf hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M --verify           # sha256 check of the archive
+kryptos install-gguf gh:BuboTheWise/Kryptos@<tag>                          # public GitHub Release (split pieces reassembled)
+kryptos install-gguf https://github.com/BuboTheWise/Kryptos/releases/tag/<tag>
+kryptos install-gguf https://example.org/models/model.gguf --sha256 <hex>  # direct HTTPS URL (e.g. Cloudflare R2, Internet Archive)
 ```
+
+- **GitHub Releases:** `gh:<owner>/<repo>@<tag>` (or the release page URL) reads the public release through the GitHub REST API (`GITHUB_TOKEN` is sent only if set; public releases work unauthenticated), downloads the assets into `<archive-root>/<owner>/<repo>/<tag>/`, checks `SHA256SUMS`, reassembles any `<name>.gguf.partNN` pieces in pure Python and checks the rebuilt file against the SHA256 in `kryptos-release.json`. Already verified files are not downloaded again.
+- **Direct HTTPS URL:** a `https://.../model.gguf` link is streamed into `<archive-root>/url/<host>/`, optionally checked with `--sha256`, and archived with `SHA256SUMS` and a `Modelfile`.
+
+## Publish a GGUF as a GitHub Release
+
+```bash
+kryptos publish-release configs/qwen35-9b-24gb.yaml --tag qwen35-9b-v1 --dry-run --json   # stage only
+kryptos publish-release configs/qwen35-9b-24gb.yaml --tag qwen35-9b-v1                    # stage + gh release create
+kryptos install-gguf gh:BuboTheWise/Kryptos@qwen35-9b-v1                                  # anyone can install it
+```
+
+The release is staged in `<run_dir>/release/<tag>/`. It contains the GGUF for `--quant` (default `ollama.quant`) and an `mmproj` projector if present, a `Modelfile` whose `FROM` lines are relative file names, `kryptos-release.json` (file names, original and chunk SHA256s, `num_ctx`, base model repo id, and a summary of the abliteration manifest and verification gates with local paths removed) and `SHA256SUMS` for every asset. Files larger than `--chunk-mb` MiB (default 1900) are split with pure Python, so no extra tools are needed. Uploading needs the GitHub CLI `gh`, installed and logged in; `--dry-run` only stages.
+
+If you would rather not use GitHub bandwidth, upload the same staged files to object storage such as Cloudflare R2 or to the Internet Archive, and install with the direct `https://.../model.gguf` URL (unsplit files).
 
 An archived folder can be copied to another machine (USB, `rsync`) and loaded by hand, offline:
 

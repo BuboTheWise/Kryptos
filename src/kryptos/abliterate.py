@@ -376,6 +376,10 @@ def heretic(cfg: dict, dry_run: bool = False) -> dict:
 
 
 def run(cfg: dict, backend: str | None = None, dry_run: bool = False) -> dict:
+    if not dry_run:
+        # Ollama may still hold the previously verified model in VRAM; free it first.
+        from .ollama_mem import free_gpu_memory
+        free_gpu_memory(cfg.get("verify", {}).get("endpoint"))
     b = backend or cfg["abliteration"].get("backend", "builtin")
     if b == "heretic":
         return heretic(cfg, dry_run)

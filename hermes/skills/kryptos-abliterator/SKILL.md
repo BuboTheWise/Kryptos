@@ -87,9 +87,20 @@ kryptos install-gguf hf.co/<org>/<repo>:<quant> --dry-run --json   # plan: files
 kryptos install-gguf hf.co/<org>/<repo>:<quant> --json             # archive + SHA256SUMS + Modelfile + ollama create
 kryptos install-gguf ./runs/<name>/gguf/<name>-Q4_K_M.gguf --name <name>:q4_k_m --json
 kryptos install-gguf <archive>/<org>/<repo> --verify --json        # check archived files against SHA256SUMS
+kryptos install-gguf gh:BuboTheWise/Kryptos@<tag> --json           # public GitHub Release; split .partNN pieces are verified and reassembled
+kryptos install-gguf https://<host>/<path>/model.gguf --sha256 <hex> --json   # direct HTTPS URL
 ```
 
-- Sources: `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a huggingface.co URL, a local `.gguf`, or a directory of split shards.
+## Publish a GGUF (GitHub Release)
+
+```bash
+kryptos publish-release configs/<name>.yaml --tag <tag> --dry-run --json   # stage in <run_dir>/release/<tag>/ and inspect
+kryptos publish-release configs/<name>.yaml --tag <tag> --json             # create the public release with gh
+```
+
+Options: `--repo <owner>/<repo>` (default `BuboTheWise/Kryptos`), `--quant`, `--chunk-mb` (default 1900, under GitHub's 2 GiB per-asset limit), `--title`, `--notes`. The staged files are the GGUF (split into `<name>.partNN` when large), `Modelfile` (relative `FROM`), `kryptos-release.json` and `SHA256SUMS`. Uploading needs `gh` installed and authenticated. The same staged files can instead be hosted on Cloudflare R2 or the Internet Archive and installed from a direct HTTPS URL, which avoids GitHub bandwidth.
+
+- Sources: `hf.co/<org>/<repo>:<quant>`, `<org>/<repo>:<quant>`, a huggingface.co URL, `gh:<owner>/<repo>@<tag>` or a GitHub release page URL, a direct `https://.../model.gguf` URL, a local `.gguf`, or a directory of split shards.
 - Archive root: `--archive-dir`, else `$PITHOS_MODEL_ARCHIVE`, else `~/models/archive`; files land in `<root>/<org>/<repo>/` with `SHA256SUMS` (check with `sha256sum -c SHA256SUMS`) and `Modelfile` (`PARAMETER num_ctx 65536`). Same layout as the Pithos model-install tool.
 - `--no-create` archives only. A split set without `llama-gguf-split` is archived with `FROM` commented out until merged; report that instead of forcing a create.
 - A vision projector (`mmproj*.gguf`) is added automatically as a second `FROM`; `--no-mmproj` skips it.

@@ -183,10 +183,13 @@ def run(cfg: dict, strengths: str | None = None, max_trials: int | None = None,
         trial_cfg["abliteration"]["strength"] = s
         trial_cfg["quantize"]["quants"] = [pq]
         rec: dict = {"trial": trial_no, "strength": s}
+        from .ollama_mem import free_gpu_memory, unload_ollama_models
+        unload_ollama_models(cfg.get("verify", {}).get("endpoint"))
         try:
             rec["reused_checkpoint"] = _prepare_trial(rd, s, log)
             log(f"  [tune] abliterate (strength {s:.2f})...")
             ab = abliterate.run(trial_cfg)
+            free_gpu_memory(cfg.get("verify", {}).get("endpoint"))
             rec["abliterate_status"] = ab.get("status")
             log(f"  [tune] abliterate: {ab.get('status')}")
             log(f"  [tune] quantize {pq}...")

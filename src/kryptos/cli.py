@@ -39,10 +39,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_json(p)
 
     p = sub.add_parser("install-gguf",
-                       help="archive a GGUF (HF ref or local file) with SHA256SUMS, write a Modelfile, "
+                       help="archive a GGUF (HF ref, GitHub release, HTTPS URL or local file) with SHA256SUMS, write a Modelfile, "
                             "and create the Ollama model (base install, no ML deps)")
-    p.add_argument("source", help="[hf.co/]<org>/<repo>:<quant>, a huggingface.co URL, a local .gguf file, "
-                                 "or a directory of split .gguf shards")
+    p.add_argument("source", help="[hf.co/]<org>/<repo>:<quant>, a huggingface.co URL, "
+                                 "gh:<owner>/<repo>@<tag> or a GitHub release URL, a direct https://.../model.gguf URL, "
+                                 "a local .gguf file, or a directory of split .gguf shards")
     p.add_argument("--name", help="Ollama model name (default: repo name without -GGUF plus quant, lowercased)")
     p.add_argument("--archive-dir", help="archive root (default $PITHOS_MODEL_ARCHIVE or ~/models/archive); "
                                         "files go to <root>/<org>/<repo>/")
@@ -66,6 +67,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-create", action="store_true", help="archive and write the Modelfile, do not run ollama create")
     p.add_argument("--dry-run", action="store_true", help="print the plan and write nothing")
     p.add_argument("--verify", action="store_true", help="only check the archived files against SHA256SUMS")
+    p.add_argument("--sha256", help="expected SHA256 for a direct HTTPS .gguf URL")
+    _add_json(p)
+
+    p = sub.add_parser("publish-release",
+                       help="stage a quantized GGUF (split under GitHub's 2 GiB asset limit) and publish it "
+                            "as a public GitHub Release")
+    p.add_argument("config")
+    p.add_argument("--tag", required=True, help="release tag, e.g. qwen35-9b-v1")
+    p.add_argument("--repo", default="BuboTheWise/Kryptos", help="target <owner>/<repo> (default BuboTheWise/Kryptos)")
+    p.add_argument("--quant", help="quant to publish (default: ollama.quant)")
+    p.add_argument("--chunk-mb", type=int, default=1900, help="split files larger than this many MiB (default 1900)")
+    p.add_argument("--title", help="release title")
+    p.add_argument("--notes", help="release notes")
+    p.add_argument("--dry-run", action="store_true", help="stage the release files but do not upload")
     _add_json(p)
 
     for name, help_ in (("plan", "validate a config and show footprint, fit and stage plan"),
@@ -233,7 +248,7 @@ def dispatch(args, as_json: bool) -> int:
             template_file=args.template_file, kv_cache=args.kv_cache, profile=args.profile,
             renderer=args.renderer, parser=args.parser, params=args.param, revision=args.revision,
             gguf_split=args.gguf_split, no_create=args.no_create, dry_run=args.dry_run,
-            verify_only=args.verify)
+            verify_only=args.verify, sha256=args.sha256)
         lines = [f"install-gguf: {r['status']} ({r['name']})", f"  archive: {r['model_dir']}"]
         if r.get("files"):
             lines.append("  files: " + ", ".join(r["files"]) + (f" + {r['mmproj']}" if r.get("mmproj") else ""))
@@ -252,6 +267,22 @@ def dispatch(args, as_json: bool) -> int:
             lines.append(f"  WARNING: {w}")
         emit(r, as_json, "\n".join(lines))
         return EXIT_OK if r.get("ok") else 1
+
+    if cmd == "publish-release":
+        from .config import load_config
+        from . import release
+        cfg = load_config(args.config)
+        r = release.publish_release(cfg, args.tag, repo=args.repo, quant=args.quant,
+                                    chunk_mb=args.chunk_mb, title=args.title, notes=args.notes,
+                                    dry_run=args.dry_run)
+        lines = [f"publish-release: {r['status']} {r['repo']}@{r['tag']} ({r['quant']})",
+                 f"  staged in: {r['stage_dir']}",
+                 "  assets: " + ", ".join(r["assets"])]
+        if r.get("url"):
+            lines.append(f"  url: {r['url']}")
+        lines.append(f"  install: kryptos install-gguf gh:{r['repo']}@{r['tag']}")
+        emit(r, as_json, "\n".join(lines))
+        return EXIT_OK
 
     from .config import load_config
     cfg = load_config(args.config)
