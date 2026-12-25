@@ -1,5 +1,9 @@
 # Kryptos
 
+> Nature loves to hide.
+>
+> — Heraclitus, Fragment B123 (*physis kryptesthai philei*, c. 500 BC)
+
 Local LLM **abliteration, quantization, verification and Ollama export** pipeline, built for humans and for Hermes agents.
 
 Kryptos takes a full-precision Hugging Face model, reduces its refusal behaviour with directional ablation, converts and quantizes it with llama.cpp, packages it for Ollama (65,536-token context by default), and checks that the result is still coherent and still does **Hermes tool calling**.
